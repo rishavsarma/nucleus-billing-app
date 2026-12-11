@@ -48,9 +48,17 @@ export async function POST(request: Request) {
       email_confirm: true,
     })
   if (createError || !created.user) {
+    // Log the real reason server-side; return a stable code, not GoTrue's
+    // raw text. The one case the UI needs to tell apart is a duplicate email.
+    console.error("[auth] admin-org-users:POST createUser:", createError)
+    const exists =
+      createError?.code === "email_exists" ||
+      createError?.code === "user_already_exists"
     return NextResponse.json(
-      { error: createError?.message ?? "Failed to create user" },
-      { status: 400 }
+      exists
+        ? { error: "A user with this email already exists.", code: "email_exists" }
+        : { error: "Could not create the user.", code: "create_user_failed" },
+      { status: exists ? 409 : 400 }
     )
   }
 
@@ -63,7 +71,7 @@ export async function POST(request: Request) {
     // Roll back the auth user so a failed membership insert doesn't leave an
     // orphaned account with no org access and no way to reach it again.
     await admin.auth.admin.deleteUser(created.user.id)
-    return dbError(membershipError, "admin-org-users:GET")
+    return dbError(membershipError, "admin-org-users:POST")
   }
 
   return NextResponse.json(

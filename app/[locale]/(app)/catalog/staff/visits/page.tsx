@@ -120,9 +120,18 @@ export default function StaffVisitsPage() {
   const [editing, setEditing] = useState<StaffVisit | "new" | null>(null)
   const [toDelete, setToDelete] = useState<StaffVisit | null>(null)
 
+  // Computed once per dialog opening, not on every render. toFormValues()
+  // stamps a new visit with the current time, and react-hook-form resets the
+  // whole form whenever `values` deep-changes — so recomputing it each render
+  // wiped everything typed as soon as the clock ticked over a minute and
+  // anything (picking a customer, a refetch on tab focus) re-rendered.
+  const formValues = useMemo(
+    () => toFormValues(editing && editing !== "new" ? editing : undefined),
+    [editing]
+  )
   const form = useForm<VisitFormValues>({
     resolver: zodResolver(visitSchema),
-    values: toFormValues(editing && editing !== "new" ? editing : undefined),
+    values: formValues,
   })
   const staffId = useWatch({ control: form.control, name: "staff_id" })
   const date = useWatch({ control: form.control, name: "date" })

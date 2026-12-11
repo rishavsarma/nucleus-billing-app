@@ -98,7 +98,7 @@ export default function StaffAttendancePage() {
         </TabsContent>
         <TabsContent value="register" className="mt-4">
           <MonthlyRegister
-            staff={activeStaff}
+            allStaff={staffPage?.data ?? []}
             staffLoading={staffLoading}
             truncated={truncated}
           />
@@ -391,17 +391,19 @@ function DailySheet({
 // ---------------------------------------------------------------------------
 
 function MonthlyRegister({
-  staff,
+  allStaff,
   staffLoading,
   truncated,
 }: {
-  staff: Staff[]
+  /** Every staff row, active or not — see `staff` below. */
+  allStaff: Staff[]
   staffLoading: boolean
   truncated: boolean
 }) {
   const t = useTranslations("StaffAttendance")
   const tStatus = useTranslations("AttendanceStatus")
   const tCommon = useTranslations("Common")
+  const tStaff = useTranslations("Staff")
 
   const locale = useLocale()
   const [month, setMonth] = useState(() => format(new Date(), "yyyy-MM"))
@@ -420,6 +422,16 @@ function MonthlyRegister({
     }
     return cells
   }, [rows])
+
+  // Active staff, plus anyone deactivated since who has attendance in THIS
+  // month — otherwise deactivating someone in October erased their September
+  // row from the September register, though the data was still there.
+  const staff = useMemo(() => {
+    const withRows = new Set((rows ?? []).map((row) => row.staff_id))
+    return allStaff.filter(
+      (person) => person.is_active || withRows.has(person.id)
+    )
+  }, [allStaff, rows])
 
   function shiftMonth(delta: number) {
     setMonth(format(addMonths(startOfMonth(monthStart), delta), "yyyy-MM"))
@@ -509,6 +521,11 @@ function MonthlyRegister({
                 <tr key={person.id} className="border-t">
                   <td className="sticky left-0 z-10 truncate bg-background px-3 py-1.5 font-medium">
                     {person.name}
+                    {!person.is_active ? (
+                      <span className="ml-1.5 text-[10px] font-normal text-muted-foreground">
+                        ({tStaff("statusInactive")})
+                      </span>
+                    ) : null}
                   </td>
                   {days.map((day) => {
                     const status = grid.get(

@@ -336,7 +336,6 @@ export default function BillingPosPage() {
   const tPay = useTranslations("RecordPayment")
   const tMethods = useTranslations("PaymentMethods")
   const tDeliveryPaymentMode = useTranslations("DeliveryPaymentMode")
-  const tPrint = useTranslations("InvoicePrint")
   const tEmi = useTranslations("Emi")
   const router = useRouter()
 
@@ -1011,7 +1010,6 @@ export default function BillingPosPage() {
         organization,
         lineItems,
         items: referencedItems,
-        tPrint,
         watermarkText,
       })
       await downloadInvoicePdf(

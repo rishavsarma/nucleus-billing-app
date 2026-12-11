@@ -52,11 +52,8 @@ import { fetchItemById } from "@/lib/database/services/items"
 import { usePurchaseBillItems } from "@/hooks/use-purchase-bill-items"
 import { useCurrentOrganization } from "@/hooks/use-organizations"
 import { useActivePdfWatermarkText } from "@/hooks/use-pdf-watermarks"
-import {
-  buildPurchaseBillPdfElement,
-  downloadPurchaseBillPdf,
-  previewPurchaseBillPdf,
-} from "@/lib/pdf/purchase-bill-pdf"
+import { buildPurchaseBillPdfElement } from "@/lib/pdf/purchase-bill-pdf"
+import { usePdfPreview } from "@/hooks/use-pdf-preview"
 import type { PurchasePayment } from "@/lib/database/types"
 
 const money = (n: number) =>
@@ -106,10 +103,23 @@ export function PurchaseBillDetailClient({ id }: { id: string }) {
 
   const [confirmVoid, setConfirmVoid] = useState(false)
   const [showRecordPayment, setShowRecordPayment] = useState(false)
-  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false)
-  const [isPreparingPreview, setIsPreparingPreview] = useState(false)
-  const [previewOpen, setPreviewOpen] = useState(false)
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  // Same Forme pipeline as the invoice. The callbacks only run on click,
+  // after the early returns below.
+  const pdf = usePdfPreview({
+    build: () =>
+      buildPurchaseBillPdfElement({
+        bill: bill!,
+        vendor,
+        organization,
+        lineItems: billLineItems ?? [],
+        items: referencedItems,
+        bankAccount:
+          bankAccounts?.find((a) => a.id === bill?.bank_account_id) ?? null,
+        watermarkText,
+      }),
+    filename: () => `${bill?.bill_number ?? "purchase-bill"}.pdf`,
+    onError: () => toast.error(tCommon("genericError")),
+  })
 
   if (isLoading) {
     return (
@@ -149,57 +159,6 @@ export function PurchaseBillDetailClient({ id }: { id: string }) {
     { label: t("stepPaid"), done: isPaid, current: isPaid },
   ]
 
-  function buildPdf() {
-    return buildPurchaseBillPdfElement({
-      bill: bill!,
-      vendor,
-      organization,
-      lineItems: billLineItems ?? [],
-      items: referencedItems,
-      bankAccount:
-        bankAccounts?.find((a) => a.id === bill?.bank_account_id) ?? null,
-      tPrint,
-      watermarkText,
-    })
-  }
-
-  /** Renders the purchase bill as a real PDF client-side via Forme and
-   * downloads it — same pipeline the invoice uses. */
-  async function downloadPdf() {
-    setIsGeneratingPdf(true)
-    try {
-      const element = await buildPdf()
-      await downloadPurchaseBillPdf(
-        element,
-        `${bill!.bill_number ?? "purchase-bill"}.pdf`
-      )
-    } catch {
-      toast.error(tCommon("genericError"))
-    } finally {
-      setIsGeneratingPdf(false)
-    }
-  }
-
-  /** Same PDF, shown in an in-app viewer. The object URL is revoked by
-   * PdfPreviewDialog, not here. */
-  async function openPreview() {
-    setIsPreparingPreview(true)
-    setPreviewOpen(true)
-    try {
-      const element = await buildPdf()
-      setPreviewUrl(await previewPurchaseBillPdf(element))
-    } catch {
-      toast.error(tCommon("genericError"))
-      setPreviewOpen(false)
-    } finally {
-      setIsPreparingPreview(false)
-    }
-  }
-
-  function closePreview(open: boolean) {
-    setPreviewOpen(open)
-    if (!open) setPreviewUrl(null)
-  }
 
   function confirmBill() {
     updateBill.mutate(
@@ -261,10 +220,10 @@ export function PurchaseBillDetailClient({ id }: { id: string }) {
           <Button
             variant="outline"
             size="sm"
-            onClick={openPreview}
-            disabled={isPreparingPreview}
+            onClick={pdf.openPreview}
+            disabled={pdf.isPreparing}
           >
-            {isPreparingPreview ? (
+            {pdf.isPreparing ? (
               <Loader2Icon className="animate-spin" />
             ) : (
               <EyeIcon />
@@ -274,10 +233,10 @@ export function PurchaseBillDetailClient({ id }: { id: string }) {
           <Button
             variant="outline"
             size="sm"
-            onClick={downloadPdf}
-            disabled={isGeneratingPdf}
+            onClick={pdf.download}
+            disabled={pdf.isDownloading}
           >
-            {isGeneratingPdf ? (
+            {pdf.isDownloading ? (
               <Loader2Icon className="animate-spin" />
             ) : (
               <DownloadIcon />
@@ -536,14 +495,14 @@ export function PurchaseBillDetailClient({ id }: { id: string }) {
       />
 
       <PdfPreviewDialog
-        open={previewOpen}
-        onOpenChange={closePreview}
-        url={previewUrl}
-        loading={isPreparingPreview}
+        open={pdf.open}
+        onOpenChange={pdf.onOpenChange}
+        url={pdf.url}
+        loading={pdf.isPreparing}
         title={tPrint("previewTitle")}
         description={bill?.bill_number ?? undefined}
-        onDownload={downloadPdf}
-        downloading={isGeneratingPdf}
+        onDownload={pdf.download}
+        downloading={pdf.isDownloading}
         loadingLabel={tPrint("preparingPreview")}
         downloadLabel={tPrint("downloadPdfButton")}
       />

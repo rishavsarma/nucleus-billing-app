@@ -166,6 +166,11 @@ export async function PUT(request: Request) {
   if (!body)
     return badRequest("invalid_json", "Request body must be valid JSON.")
 
+  // place is required on create; don't let an update blank it out.
+  if ("place" in body && !String(body.place ?? "").trim()) {
+    return badRequest("missing_required_field", '"place" cannot be empty')
+  }
+
   // Re-verified on PUT, not just POST — a PUT can repoint staff_id/customer_id.
   const refError = await verifyVisitRefs(
     auth.supabase,

@@ -29,14 +29,28 @@ import http2 from "node:http2"
  *   which is still one handshake per worker instead of one per request.
  * - The session is dropped and a fresh one is opened on the next request
  *   after 'error'/'close'/'goaway' — reconnection is transparent to callers.
- * - Any failure anywhere in the HTTP/2 path (connection error, malformed
- *   response, an unsupported body type we don't bother handling) falls
- *   back to the real global `fetch()` for that one call, never throws past
- *   this module and never hangs — this can only make things faster, never
- *   less correct, since worst case is identical to not having this shim.
+ * - Unsupported body shapes go straight to the real `fetch()`. A failure in
+ *   the HTTP/2 path is replayed through `fetch()` only when that can't
+ *   duplicate work — an idempotent method, or a request that provably never
+ *   reached the server. A write that may already have been applied is
+ *   rethrown instead of replayed; see http2Fetch().
  */
 
 const sessions = new Map<string, http2.ClientHttp2Session>()
+
+/** Sessions whose connection was actually established. A request that
+ * failed on a session NOT in here never left this process, so replaying it
+ * is safe whatever its method — see http2Fetch(). */
+const connectedSessions = new WeakSet<http2.ClientHttp2Session>()
+
+/** Set on errors from the HTTP/2 path when the request provably never reached
+ * the server, so http2Fetch() may replay it through native fetch. */
+type MaybeRetrySafe = Error & { h2RetrySafe?: boolean }
+
+function markRetrySafe(err: unknown, safe: boolean): unknown {
+  if (err && typeof err === "object") (err as MaybeRetrySafe).h2RetrySafe = safe
+  return err
+}
 
 // Regular HTTP/2 header fields these forbid (connection-specific headers
 // have no meaning in HTTP/2 — sending them can get the whole request
@@ -63,6 +77,7 @@ function getSession(origin: string): http2.ClientHttp2Session {
   // warning threshold under real concurrency; this is a legitimate shared
   // resource, not a leak.
   session.setMaxListeners(0)
+  session.once("connect", () => connectedSessions.add(session))
   const drop = () => {
     if (sessions.get(origin) === session) sessions.delete(origin)
   }
@@ -154,7 +169,8 @@ async function http2FetchAttempt(
     try {
       req = session.request(reqHeaders)
     } catch (err) {
-      reject(err)
+      // Threw before a stream existed — nothing was sent.
+      reject(markRetrySafe(err, true))
       return
     }
 
@@ -206,7 +222,16 @@ async function http2FetchAttempt(
       if (settled) return
       settled = true
       signal?.removeEventListener("abort", onAbort)
-      reject(err)
+      // Replaying is only safe when the server provably never processed the
+      // request: the connection was never established, or the server
+      // refused the stream (REFUSED_STREAM is defined by RFC 9113 §8.7 as
+      // "not processed"). Anything else — e.g. a reset after the server
+      // committed a write but before its response arrived — must not be
+      // replayed, or a POST becomes two rows.
+      const safe =
+        !connectedSessions.has(session) ||
+        req.rstCode === http2.constants.NGHTTP2_REFUSED_STREAM
+      reject(markRetrySafe(err, safe))
     })
 
     // Safe now that every listener above is attached — an already-aborted
@@ -227,12 +252,23 @@ async function http2FetchAttempt(
 }
 
 /**
- * Drop-in `fetch` replacement. See the module doc comment above for the
- * full rationale and design. Any failure in the HTTP/2 path (including an
- * unsupported body shape) transparently falls back to the real `fetch()`
- * for that call — a genuine `AbortError` is the one exception, since
- * masking a real cancellation as a retry would be wrong, not just slower.
+ * Drop-in `fetch` replacement. See the module doc comment above for the full
+ * rationale and design.
+ *
+ * When the HTTP/2 path fails, the call is replayed through the real `fetch()`
+ * only when that can't duplicate work:
+ * - idempotent methods (GET/HEAD/OPTIONS) are always safe to repeat;
+ * - any method is safe when the request provably never reached the server
+ *   (see `h2RetrySafe`).
+ * Otherwise the error is rethrown. An earlier version replayed *everything*,
+ * so a POST whose response was lost after the server had already inserted
+ * the row was sent a second time — a duplicate payment, say. The route's
+ * idempotency key can't catch that: this retry happens below it.
+ *
+ * A genuine `AbortError` is never replayed either — that's a cancellation.
  */
+const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS"])
+
 export async function http2Fetch(
   input: string | URL | Request,
   init: RequestInit = {}
@@ -241,6 +277,13 @@ export async function http2Fetch(
     return await http2FetchAttempt(input, init)
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") throw err
+    const method = (
+      init.method ??
+      (input instanceof Request ? input.method : undefined) ??
+      "GET"
+    ).toUpperCase()
+    const retrySafe = (err as MaybeRetrySafe | undefined)?.h2RetrySafe === true
+    if (!IDEMPOTENT_METHODS.has(method) && !retrySafe) throw err
     return globalThis.fetch(input as RequestInfo, init)
   }
 }

@@ -72,10 +72,14 @@ export function AddOrgUserDialog({
           form.reset({ email: "", role: "owner" })
         },
         onError: (error) => {
-          const message = isAxiosError<{ error?: string }>(error)
-            ? error.response?.data?.error
+          // Switch on the stable code, never the server's raw text (which is
+          // English-only and, before this, was GoTrue's own message).
+          const code = isAxiosError<{ code?: string }>(error)
+            ? error.response?.data?.code
             : undefined
-          toast.error(message ?? tCommon("genericError"))
+          toast.error(
+            code === "email_exists" ? t("emailExists") : tCommon("genericError")
+          )
         },
       }
     )

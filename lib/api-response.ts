@@ -48,6 +48,19 @@ const PG_CODE_MAP: Record<
     code: "invalid_input",
     error: "One of the values sent isn't valid.",
   },
+  // Impossible or malformed dates/times, e.g. 2026-02-31: JavaScript's
+  // Date.parse silently rolls that over into March, so it passes the routes'
+  // regex checks and only Postgres rejects it.
+  "22007": {
+    status: 400,
+    code: "invalid_input",
+    error: "One of the values sent isn't valid.",
+  },
+  "22008": {
+    status: 400,
+    code: "invalid_input",
+    error: "One of the values sent isn't valid.",
+  },
   // Raised by the status-transition / derived-column / membership-limit guards.
   P0001: {
     status: 400,

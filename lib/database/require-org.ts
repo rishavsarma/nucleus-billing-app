@@ -166,31 +166,17 @@ type RequireOrgResult =
  * Auth results are cached in Redis for AUTH_CACHE_TTL_SECONDS to avoid
  * paying a Supabase Auth network round-trip on every hot-path request.
  */
-// TEMP: DEBUG_AUTH_TIMING=1 logs a per-stage breakdown of requireOrgId() to
-// stdout — added to diagnose the ~400ms-vs-~50ms gap reported while testing
-// with REDIS_CACHE_DISABLED=1. Remove once diagnosed.
-const debugAuthTiming = process.env.DEBUG_AUTH_TIMING === "1"
-
 export async function requireOrgId(): Promise<RequireOrgResult> {
-  const t0 = performance.now()
   const supabase = await createClient()
-  const tClient = performance.now()
 
   // Fast path: check Redis before hitting the Supabase Auth server.
   // Superadmin hits are never served from cache — superadmins have
   // cross-tenant access and must be re-verified every request.
   const accessToken = await getAccessToken()
-  const tToken = performance.now()
   if (accessToken) {
     const tokenHash = hashToken(accessToken)
     const cached = await authCacheGet(tokenHash)
-    const tCache = performance.now()
     if (cached && !cached.isSuperadmin) {
-      if (debugAuthTiming) {
-        console.log(
-          `[auth-timing] CACHE HIT client=${(tClient - t0).toFixed(1)}ms token=${(tToken - tClient).toFixed(1)}ms cacheGet=${(tCache - tToken).toFixed(1)}ms total=${(tCache - t0).toFixed(1)}ms`
-        )
-      }
       return {
         userId: cached.userId,
         orgId: cached.orgId,
@@ -199,13 +185,11 @@ export async function requireOrgId(): Promise<RequireOrgResult> {
       }
     }
   }
-  const tCacheMiss = performance.now()
 
   // Slow path: validate token with Supabase Auth + resolve org membership.
   const {
     data: { user },
   } = await supabase.auth.getUser()
-  const tGetUser = performance.now()
 
   if (!user) {
     return { error: "unauthorized" }
@@ -224,13 +208,7 @@ export async function requireOrgId(): Promise<RequireOrgResult> {
       .maybeSingle()
       .then((r) => r.data),
   ])
-  const tMembership = performance.now()
 
-  if (debugAuthTiming) {
-    console.log(
-      `[auth-timing] CACHE MISS client=${(tClient - t0).toFixed(1)}ms token=${(tToken - tClient).toFixed(1)}ms cacheGet=${(tCacheMiss - tToken).toFixed(1)}ms getUser=${(tGetUser - tCacheMiss).toFixed(1)}ms membership=${(tMembership - tGetUser).toFixed(1)}ms total=${(tMembership - t0).toFixed(1)}ms`
-    )
-  }
 
   if (isSuperadmin) {
     // Never cache superadmin auth — always re-verify next request.

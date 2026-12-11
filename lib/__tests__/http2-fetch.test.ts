@@ -187,3 +187,68 @@ describe("http2Fetch", () => {
     }
   }, 10000)
 })
+
+describe("http2Fetch — replay safety for writes", () => {
+  it("replays a POST through native fetch when the connection was never established", async () => {
+    const nativeFetch = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("fallback"))
+    try {
+      // Nothing listens here: the request never left this process, so
+      // replaying it can't create a duplicate.
+      const res = await http2Fetch("http://127.0.0.1:1/rest/v1/payments", {
+        method: "POST",
+        body: JSON.stringify({ amount: 1 }),
+      })
+      expect(nativeFetch).toHaveBeenCalledTimes(1)
+      expect(await res.text()).toBe("fallback")
+    } finally {
+      nativeFetch.mockRestore()
+    }
+  }, 10000)
+
+  it("does NOT replay a POST the server already received when its response is lost", async () => {
+    let serverSawPost = 0
+    const { origin, close } = await startServer((req, res) => {
+      req.on("data", () => {})
+      req.on("end", () => {
+        serverSawPost += 1 // the write is committed server-side...
+        res.stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR) // ...then the response is lost
+      })
+    })
+    const nativeFetch = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("{}", { status: 201 }))
+    try {
+      await expect(
+        http2Fetch(`${origin}/rest/v1/payments`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ amount: 500 }),
+        })
+      ).rejects.toBeTruthy()
+      expect(serverSawPost).toBe(1)
+      expect(nativeFetch).not.toHaveBeenCalled()
+    } finally {
+      nativeFetch.mockRestore()
+      await close()
+    }
+  })
+
+  it("still replays an idempotent GET after a mid-response reset", async () => {
+    const { origin, close } = await startServer((req, res) => {
+      res.stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR)
+    })
+    const nativeFetch = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("retried"))
+    try {
+      const res = await http2Fetch(`${origin}/rest/v1/items`)
+      expect(nativeFetch).toHaveBeenCalledTimes(1)
+      expect(await res.text()).toBe("retried")
+    } finally {
+      nativeFetch.mockRestore()
+      await close()
+    }
+  })
+})

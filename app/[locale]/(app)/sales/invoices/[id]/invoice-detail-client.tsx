@@ -22,6 +22,7 @@ import { Link } from "@/i18n/navigation"
 import { Button } from "@/components/ui/button"
 import { DeleteConfirmDialog } from "@/components/delete-confirm-dialog"
 import { PdfPreviewDialog } from "@/components/pdf-preview-dialog"
+import { usePdfPreview } from "@/hooks/use-pdf-preview"
 import {
   DocumentStepper,
   type StepperStep,
@@ -62,8 +63,6 @@ import { WarehouseSelect } from "@/components/warehouse-select"
 import { useWarehouse } from "@/hooks/use-warehouses"
 import {
   buildInvoicePdfElement,
-  downloadInvoicePdf,
-  previewInvoicePdf,
 } from "@/lib/pdf/invoice-pdf"
 import { routes } from "@/lib/routes"
 import type { Installment, Payment } from "@/lib/database/types"
@@ -131,10 +130,25 @@ export function InvoiceDetailClient({ id }: { id: string }) {
   const [showSetupEmi, setShowSetupEmi] = useState(false)
   const [payingInstallment, setPayingInstallment] =
     useState<Installment | null>(null)
-  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false)
-  const [isPreparingPreview, setIsPreparingPreview] = useState(false)
-  const [previewOpen, setPreviewOpen] = useState(false)
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  // Real PDF rendered client-side via Forme (not a browser print-to-PDF), so
+  // layout and embedded fonts don't depend on the browser's print settings.
+  // The callbacks only run on click, after the early returns below.
+  const pdf = usePdfPreview({
+    build: () =>
+      buildInvoicePdfElement({
+        invoice: invoice!,
+        customer,
+        organization,
+        lineItems: invoiceLineItems ?? [],
+        items: referencedItems,
+        bankAccount:
+          bankAccounts?.find((a) => a.id === invoice?.bank_account_id) ??
+          null,
+        watermarkText,
+      }),
+    filename: () => `${invoice?.invoice_number ?? "invoice"}.pdf`,
+    onError: () => toast.error(tCommon("genericError")),
+  })
 
   if (isLoading) {
     return (
@@ -247,60 +261,6 @@ export function InvoiceDetailClient({ id }: { id: string }) {
     }
   }
 
-  /** Renders the invoice as an actual PDF file client-side via
-   * Forme (not a browser print-to-PDF) and downloads it —
-   * pixel-accurate layout and real embedded fonts/colors regardless of the
-   * browser's print settings. */
-  function buildPdf() {
-    return buildInvoicePdfElement({
-      invoice: invoice!,
-      customer,
-      organization,
-      lineItems: invoiceLineItems ?? [],
-      items: referencedItems,
-      bankAccount:
-        bankAccounts?.find((a) => a.id === invoice?.bank_account_id) ?? null,
-      tPrint,
-      watermarkText,
-    })
-  }
-
-  async function downloadPdf() {
-    setIsGeneratingPdf(true)
-    try {
-      const element = await buildPdf()
-      await downloadInvoicePdf(
-        element,
-        `${invoice!.invoice_number ?? "invoice"}.pdf`
-      )
-    } catch {
-      toast.error(tCommon("genericError"))
-    } finally {
-      setIsGeneratingPdf(false)
-    }
-  }
-
-  /** Same generated PDF, shown in an in-app viewer instead of downloading.
-   * The object URL is revoked by PdfPreviewDialog, not here. */
-  async function openPreview() {
-    setIsPreparingPreview(true)
-    setPreviewOpen(true)
-    try {
-      const element = await buildPdf()
-      setPreviewUrl(await previewInvoicePdf(element))
-    } catch {
-      toast.error(tCommon("genericError"))
-      setPreviewOpen(false)
-    } finally {
-      setIsPreparingPreview(false)
-    }
-  }
-
-  function closePreview(open: boolean) {
-    setPreviewOpen(open)
-    // Drop the reference so the dialog's cleanup effect revokes the blob.
-    if (!open) setPreviewUrl(null)
-  }
 
   return (
     <div className="flex flex-col gap-1">
@@ -333,10 +293,10 @@ export function InvoiceDetailClient({ id }: { id: string }) {
           <Button
             variant="outline"
             size="sm"
-            onClick={openPreview}
-            disabled={isPreparingPreview}
+            onClick={pdf.openPreview}
+            disabled={pdf.isPreparing}
           >
-            {isPreparingPreview ? (
+            {pdf.isPreparing ? (
               <Loader2Icon className="animate-spin" />
             ) : (
               <EyeIcon />
@@ -346,10 +306,10 @@ export function InvoiceDetailClient({ id }: { id: string }) {
           <Button
             variant="outline"
             size="sm"
-            onClick={downloadPdf}
-            disabled={isGeneratingPdf}
+            onClick={pdf.download}
+            disabled={pdf.isDownloading}
           >
-            {isGeneratingPdf ? (
+            {pdf.isDownloading ? (
               <Loader2Icon className="animate-spin" />
             ) : (
               <DownloadIcon />
@@ -818,14 +778,14 @@ export function InvoiceDetailClient({ id }: { id: string }) {
       />
 
       <PdfPreviewDialog
-        open={previewOpen}
-        onOpenChange={closePreview}
-        url={previewUrl}
-        loading={isPreparingPreview}
+        open={pdf.open}
+        onOpenChange={pdf.onOpenChange}
+        url={pdf.url}
+        loading={pdf.isPreparing}
         title={tPrint("previewTitle")}
         description={invoice?.invoice_number ?? undefined}
-        onDownload={downloadPdf}
-        downloading={isGeneratingPdf}
+        onDownload={pdf.download}
+        downloading={pdf.isDownloading}
         loadingLabel={tPrint("preparingPreview")}
         downloadLabel={tPrint("downloadPdfButton")}
       />

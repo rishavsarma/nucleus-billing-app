@@ -11,15 +11,16 @@
  * actually produced — not on every visit to a page that merely has a
  * Preview/Download button.
  */
-export async function renderPdfBlob(element: React.ReactElement): Promise<Blob> {
+export async function renderPdfBlob(
+  element: React.ReactElement
+): Promise<Blob> {
   const { renderDocument } = await import("@formepdf/core/browser")
   const bytes = await renderDocument(element)
   return new Blob([bytes as unknown as BlobPart], { type: "application/pdf" })
 }
 
-/** Renders and triggers a browser download. */
-export async function downloadPdf(element: React.ReactElement, filename: string) {
-  const blob = await renderPdfBlob(element)
+/** Triggers a browser download of an already-rendered PDF. */
+export function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
   const link = document.createElement("a")
   link.href = url
@@ -28,13 +29,10 @@ export async function downloadPdf(element: React.ReactElement, filename: string)
   URL.revokeObjectURL(url)
 }
 
-/**
- * Renders to an object URL for in-app preview. The caller owns the URL and
- * MUST call `URL.revokeObjectURL` when the preview closes — otherwise the
- * blob (and the whole rendered PDF) is pinned in memory for the life of the
- * document. PdfPreviewDialog does this in its cleanup effect.
- */
-export async function renderPdfObjectUrl(element: React.ReactElement): Promise<string> {
-  const blob = await renderPdfBlob(element)
-  return URL.createObjectURL(blob)
+/** Renders and triggers a browser download in one step. */
+export async function downloadPdf(
+  element: React.ReactElement,
+  filename: string
+) {
+  saveBlob(await renderPdfBlob(element), filename)
 }
